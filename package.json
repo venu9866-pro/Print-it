@@ -1,0 +1,14 @@
+{
+  "name": "print-it",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "netlify dev",
+    "check": "node --check public/app.js && node --check public/sw.js"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.0.0",
+    "@netlify/functions": "^7.0.0"
+  }
+}
