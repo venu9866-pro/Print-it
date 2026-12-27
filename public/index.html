@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Print-it</title>
+  <meta name="description" content="QR print queue for Xerox and print shops worldwide. No app needed for customers. Auto-deletes uploaded files after 24 hours.">
+  <meta name="theme-color" content="#0b6b78">
+  <link rel="icon" href="icon-192.png" type="image/png">
+  <link rel="icon" href="print-it.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="bar">
+      <div class="brand"><img class="mark" src="logo.png" width="38" height="38" alt="Print-it logo"><span>Print-it</span></div>
+      <div class="shopname" id="shopname"></div>
+    </header>
+    <main id="app" aria-live="polite"><p class="lede">Loading…</p></main>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
