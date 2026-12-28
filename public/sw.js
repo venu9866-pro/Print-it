@@ -1,4 +1,4 @@
-const CACHE_NAME = "printit-shell-v2";
+const CACHE_NAME = "printit-shell-v3";
 const SHELL_FILES = ["/", "/index.html", "/style.css", "/app.js", "/logo.png", "/icon-192.png", "/icon-512.png", "/print-it.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

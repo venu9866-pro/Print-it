@@ -78,6 +78,48 @@ function toast(msg, ms = 5000) {
   toastTimer = setTimeout(() => { $toast.hidden = true; }, ms);
 }
 
+let actionBannerEl = null;
+function hideActionBanner() {
+  if (actionBannerEl) {
+    actionBannerEl.remove();
+    actionBannerEl = null;
+  }
+}
+
+function showActionBanner(message, buttons) {
+  hideActionBanner();
+  const row = h("div", { class: "actions" },
+    buttons.map((b) => h("button", {
+      class: "btn small " + (b.variant || ""),
+      type: "button",
+      onclick: () => {
+        if (b.close !== false) hideActionBanner();
+        if (b.onClick) b.onClick();
+      },
+    }, b.label)),
+    h("button", { class: "btn small quiet", type: "button", onclick: hideActionBanner }, "Close")
+  );
+  actionBannerEl = h("div", { class: "action-banner", role: "alertdialog" },
+    h("p", null, message),
+    row
+  );
+  document.body.appendChild(actionBannerEl);
+}
+
+function nativeBridge() {
+  return window.PrintItBridge || null;
+}
+
+const hasNativePrint = () => typeof nativeBridge()?.printJobFiles === "function";
+const hasNativeQrPrint = () => typeof nativeBridge()?.printQrPoster === "function";
+const hasNativeShare = () => typeof nativeBridge()?.shareJobFiles === "function";
+const hasNativeQrShare = () => typeof nativeBridge()?.shareImageDataUrl === "function";
+const hasNativeCopy = () => typeof nativeBridge()?.copyText === "function";
+
+window.__printItNativeStatus = (msg, isError) => {
+  toast(String(msg || ""), isError ? 7500 : 4500);
+};
+
 function beep() {
   try {
     const C = window.AudioContext || window.webkitAudioContext;
@@ -177,48 +219,154 @@ function drawQR(canvas, text) {
 
 function copyText(text, btn) {
   const old = btn.textContent;
-  if (navigator.clipboard) {
-    navigator.clipboard.writeText(text).then(
-      () => { btn.textContent = "Copied"; setTimeout(() => { btn.textContent = old; }, 1500); },
-      () => { toast("Link: " + text, 6000); }
-    );
-  } else {
-    toast("Link: " + text, 6000);
+  const done = () => {
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = old; }, 1500);
+  };
+  if (hasNativeCopy()) {
+    try {
+      nativeBridge().copyText(text);
+      done();
+      return;
+    } catch (_) {}
   }
+  const fallback = () => {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;left:-9999px;top:0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (ok) { done(); return; }
+    } catch (_) {}
+    toast("Link: " + text, 6000);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, fallback);
+  } else {
+    fallback();
+  }
+}
+
+function waitForImages(doc) {
+  const imgs = [...doc.images];
+  return Promise.all(imgs.map(async (im) => {
+    if (!im.complete) {
+      await new Promise((r) => { im.onload = im.onerror = r; });
+    }
+    if (typeof im.decode === "function") {
+      try { await im.decode(); } catch (_) {}
+    }
+  }));
 }
 
 function printFrame(build) {
   const f = document.createElement("iframe");
-  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+  // Non-zero off-screen frame avoids blank pages on mobile Chrome/Safari.
+  f.style.cssText = "position:fixed;left:-10000px;top:0;width:210mm;height:297mm;opacity:0;pointer-events:none;border:0";
   document.body.appendChild(f);
   const d = f.contentDocument;
   d.open();
   d.write("<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>");
   d.close();
-  const waitFor = build(d) || Promise.resolve();
+  const cleanupFrame = () => {
+    setTimeout(() => f.remove(), 1500);
+  };
+  try {
+    f.contentWindow.addEventListener("afterprint", cleanupFrame, { once: true });
+  } catch (_) {}
+  const waitFor = Promise.resolve(build(d)).then(() => waitForImages(d));
   waitFor.then(() => {
-    f.contentWindow.focus();
-    f.contentWindow.print();
-    setTimeout(() => f.remove(), 120000);
+    setTimeout(() => {
+      try {
+        f.contentWindow.focus();
+        f.contentWindow.print();
+      } catch (_) {
+        toast("Could not open the print dialog on this device. Try Save or Share instead.", 6500);
+      }
+      setTimeout(() => f.remove(), 120000);
+    }, 120);
   });
 }
 
+function saveDataUrl(dataUrl, fileName, mimeType) {
+  if (nativeBridge() && typeof nativeBridge().saveBase64File === "function") {
+    nativeBridge().saveBase64File(dataUrl, fileName, mimeType || "image/png");
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 function printQrPoster(shop, canvas) {
+  const dataUrl = canvas.toDataURL("image/png");
+  const subtitle = "Scan to send photos & documents for printing";
+  const footer = "No app needed · Files auto-delete after 24 hours";
+
+  if (hasNativeQrPrint()) {
+    toast("Opening printer dialog for QR poster…", 3500);
+    nativeBridge().printQrPoster(dataUrl, shop.shopName || "Print-it", subtitle, footer);
+    return;
+  }
+  if (nativeBridge()) {
+    // Older installed APK doesn't have printQrPoster yet.
+    saveDataUrl(dataUrl, "print-it-qr.png", "image/png");
+    showActionBanner(
+      "Update Print-it.apk to print the QR poster directly to your printer. Meanwhile, print-it-qr.png has been saved to Downloads.",
+      [{ label: "Save again", variant: "primary", onClick: () => saveDataUrl(dataUrl, "print-it-qr.png", "image/png") }]
+    );
+    return;
+  }
+
   printFrame((d) => {
     const st = d.createElement("style");
     st.textContent =
       "@page{size:A4;margin:14mm}body{font-family:Arial,sans-serif;text-align:center;margin:0;color:#111}" +
-      "h1{font-size:44px;margin:12mm 0 4mm}p{font-size:21px;margin:0 0 8mm}" +
-      "img{width:120mm;height:120mm;display:block;margin:0 auto 8mm}" +
-      ".small{font-size:15px;color:#555}";
+      "h1{font-size:40px;margin:10mm 0 4mm}p{font-size:20px;margin:0 0 8mm}" +
+      "img{width:120mm;height:120mm;display:block;margin:0 auto 8mm;image-rendering:pixelated}" +
+      ".small{font-size:14px;color:#555}";
     d.head.appendChild(st);
     d.body.append(
       Object.assign(d.createElement("h1"), { textContent: shop.shopName }),
-      Object.assign(d.createElement("p"), { textContent: "Scan to send photos & documents for printing" }),
-      Object.assign(d.createElement("img"), { src: canvas.toDataURL("image/png") }),
-      Object.assign(d.createElement("p"), { className: "small", textContent: "No app needed · Files auto-delete after 24 hours" })
+      Object.assign(d.createElement("p"), { textContent: subtitle }),
+      Object.assign(d.createElement("img"), { src: dataUrl }),
+      Object.assign(d.createElement("p"), { className: "small", textContent: footer })
     );
   });
+}
+
+async function shareQrPoster(shop, canvas, link) {
+  const dataUrl = canvas.toDataURL("image/png");
+  const text = "Send your files to " + shop.shopName + " for printing: " + link;
+  if (hasNativeQrShare()) {
+    nativeBridge().shareImageDataUrl(dataUrl, "print-it-qr.png", text);
+    return;
+  }
+  if (navigator.share) {
+    try {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (blob) {
+        const file = new File([blob], "print-it-qr.png", { type: "image/png" });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: shop.shopName + " QR Code", text, files: [file] });
+          return;
+        }
+      }
+      await navigator.share({ title: shop.shopName + " QR Code", text });
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+  }
+  saveDataUrl(dataUrl, "print-it-qr.png", "image/png");
+  toast("QR image saved to Downloads.", 4000);
 }
 
 function qrPanel(shop) {
@@ -234,12 +382,12 @@ function qrPanel(shop) {
       h("div", { class: "linkbox" }, link),
       h("div", { class: "actions" },
         ok ? h("button", { class: "btn small primary", type: "button", onclick: () => printQrPoster(shop, canvas) }, "Print QR poster") : null,
-        ok ? h("a", {
+        ok ? h("button", {
           class: "btn small",
-          href: "#",
-          download: "print-it-qr.png",
-          onclick: (e) => { e.currentTarget.href = canvas.toDataURL("image/png"); },
+          type: "button",
+          onclick: () => saveDataUrl(canvas.toDataURL("image/png"), "print-it-qr.png", "image/png"),
         }, "Save QR image") : null,
+        ok ? h("button", { class: "btn small", type: "button", onclick: () => shareQrPoster(shop, canvas, link) }, "Share QR") : null,
         h("a", { class: "btn small", href: waHref }, "Share on WhatsApp"),
         copyBtn,
         h("a", { class: "btn small quiet", href: link }, "Open customer page")
@@ -323,42 +471,122 @@ async function downloadFile(file) {
   }
 }
 
+function jobSummaryText(job) {
+  return (
+    `Print-it Job #${job.id.slice(-4).toUpperCase()}\n` +
+    `Copies: ${job.copies || 1} · ${job.color === "color" ? "Colour" : "B&W"} · ${job.sides === "double" ? "Both sides" : "One side"} · ${job.paper || "A4"}` +
+    (job.note ? `\nNote: ${job.note}` : "")
+  );
+}
+
+function serializeJobFiles(files) {
+  return files.map((f) => ({
+    name: f.name || "file",
+    type: f.type || "application/octet-stream",
+    size: f.size || 0,
+    url: f.url,
+    backend: f.backend || "blobs",
+  }));
+}
+
 async function shareJob(job) {
   const files = (job.files || []).filter(() => !job.filesDeleted);
   if (!files.length) return toast("This request has no files left to share.");
 
-  const summary =
-    `Print-it Job #${job.id.slice(-4).toUpperCase()}\n` +
-    `Copies: ${job.copies || 1} · ${job.color === "color" ? "Colour" : "B&W"} · ${job.sides === "double" ? "Both sides" : "One side"} · ${job.paper || "A4"}` +
-    (job.note ? `\nNote: ${job.note}` : "");
+  const title = "Print-it Job #" + job.id.slice(-4).toUpperCase();
+  const summary = jobSummaryText(job);
 
-  // Try native mobile Web Share API with actual files (direct to printer apps, WhatsApp, Drive, etc.)
+  // Android APK v1.1.0+: native share sheet streams large files directly from disk (no RAM/45 MB cap!).
+  if (hasNativeShare()) {
+    toast("Preparing files to share…", 4500);
+    nativeBridge().shareJobFiles(JSON.stringify({
+      title,
+      summary,
+      files: serializeJobFiles(files),
+    }));
+    return;
+  }
+
+  // Older Android APK without native share bridge.
+  if (nativeBridge()) {
+    showActionBanner(
+      "Update Print-it.apk to share files directly to WhatsApp, HP Smart, Epson iPrint, and other printer apps.",
+      [{ label: "Download " + files[0].name, variant: "primary", onClick: () => downloadFile(files[0]) }]
+    );
+    return;
+  }
+
+  // Web browsers: prepare files for Web Share API.
   if (navigator.share) {
     try {
       const shareFiles = [];
       let totalSize = 0;
+      let skippedLarge = false;
       for (const f of files.slice(0, 10)) {
-        totalSize += f.size || 0;
-        if (totalSize > 45 * 1024 * 1024) break;
-        const blob = await fetchJobFileBlob(f);
+        const nextSize = f.size || 0;
+        if (shareFiles.length && totalSize + nextSize > 50 * 1024 * 1024) {
+          skippedLarge = true;
+          break;
+        }
+        toast("Preparing " + f.name + " to share…", 5000);
+        const blob = await fetchJobFileBlob(f, (done, total) => {
+          const pct = Math.round((done / Math.max(1, total)) * 100);
+          toast(`Preparing ${f.name} (${pct}%)…`, 5000);
+        });
+        totalSize += blob.size || nextSize;
         shareFiles.push(new File([blob], f.name, { type: f.type || blob.type || "application/octet-stream" }));
       }
+
       if (shareFiles.length && navigator.canShare && navigator.canShare({ files: shareFiles })) {
-        await navigator.share({ title: "Print-it Job #" + job.id.slice(-4).toUpperCase(), text: summary, files: shareFiles });
-        return;
+        try {
+          await navigator.share({ title, text: summary, files: shareFiles });
+          if (skippedLarge) toast("Some extra large files were skipped. Tap Download to save them.", 6000);
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          // User gesture expired during large-file download: give a fresh one-tap button!
+          showActionBanner(
+            (shareFiles.length === 1 ? shareFiles[0].name : shareFiles.length + " files") + " ready to share.",
+            [
+              {
+                label: "Tap to Share",
+                variant: "primary",
+                onClick: async () => {
+                  try {
+                    await navigator.share({ title, text: summary, files: shareFiles });
+                  } catch (e2) {
+                    if (e2 && e2.name !== "AbortError") downloadFile(files[0]);
+                  }
+                },
+              },
+              { label: "Download", onClick: () => downloadFile(files[0]) },
+            ]
+          );
+          return;
+        }
       }
-      await navigator.share({ title: "Print-it Job #" + job.id.slice(-4).toUpperCase(), text: summary });
+
+      // Browser supports share(), just not file attachments.
+      await navigator.share({ title, text: summary });
+      toast("Shared job details. Use Download to save the file.", 5500);
       return;
     } catch (e) {
       if (e && e.name === "AbortError") return;
     }
   }
 
-  // Fallback: copy details or download first file.
-  if (navigator.clipboard) {
-    await navigator.clipboard.writeText(summary).catch(() => {});
+  // Desktop / fallback without Web Share API.
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(summary).catch(() => {});
   }
-  toast("Job details copied. Download the files to share to your printer app.", 6000);
+  showActionBanner(
+    "Job details copied. Download the file to send it to your printer app.",
+    files.slice(0, 3).map((f, idx) => ({
+      label: idx === 0 ? "Download " + f.name : f.name,
+      variant: idx === 0 ? "primary" : "",
+      onClick: () => downloadFile(f),
+    }))
+  );
 }
 
 /* ---------- print ---------- */
@@ -385,37 +613,137 @@ function printImages(urls, paper, copies) {
         d.body.appendChild(im);
       }
     }
-    return Promise.all([...d.images].map((i) => (i.complete ? 1 : new Promise((r) => { i.onload = i.onerror = r; }))));
   });
+}
+
+function isPdf(f) {
+  return (f.type || "").toLowerCase() === "application/pdf" || /\.pdf$/i.test(f.name || "");
 }
 
 async function printJob(j) {
   const files = (j.files || []).filter(() => !j.filesDeleted);
-  const imgs = files.filter((f) => (f.type || "").startsWith("image/"));
-  const others = files.filter((f) => !(f.type || "").startsWith("image/"));
   if (!files.length) return toast("This request has no files left to print.");
 
+  const copies = Math.max(1, Math.min(500, j.copies || 1));
   const hint =
     (j.color === "color" ? "Colour" : "Black and white") + ", " +
     (j.sides === "double" ? "both sides" : "one side") + ", " +
     (j.paper || "A4") + ".";
 
+  // Android APK v1.1.0+: native print engine handles PDFs (even huge >18 MB ones!), photos, and Office docs directly!
+  if (hasNativePrint()) {
+    toast("Connecting to printer dialog…", 4500);
+    nativeBridge().printJobFiles(JSON.stringify({
+      title: "Print-it Job #" + j.id.slice(-4).toUpperCase(),
+      paper: j.paper || "A4",
+      color: j.color || "bw",
+      sides: j.sides || "single",
+      copies,
+      files: serializeJobFiles(files),
+    }));
+    return;
+  }
+
+  // Older Android APK without native print bridge.
+  if (nativeBridge()) {
+    await downloadFile(files[0]);
+    showActionBanner(
+      "Update Print-it.apk to open your printer directly for photos, PDFs, and large files. File download started.",
+      [{ label: "Download again", variant: "primary", onClick: () => downloadFile(files[0]) }]
+    );
+    return;
+  }
+
+  const imgs = files.filter((f) => (f.type || "").startsWith("image/"));
+  const pdfs = files.filter(isPdf);
+  const others = files.filter((f) => !(f.type || "").startsWith("image/") && !isPdf(f));
+
   try {
     if (imgs.length) {
-      printImages(imgs.map((f) => f.url), j.paper, Math.max(1, Math.min(500, j.copies || 1)));
+      toast("Preparing " + imgs.length + " photo" + (imgs.length > 1 ? "s" : "") + " for printing…", 4500);
+      const imgUrls = [];
+      const toRevoke = [];
+      for (const f of imgs) {
+        if (f.backend === "r2" || (f.size || 0) > STREAM_DIRECT_LIMIT) {
+          const blob = await fetchJobFileBlob(f, (done, total) => {
+            const pct = Math.round((done / Math.max(1, total)) * 100);
+            toast(`Loading ${f.name} (${pct}%)…`, 4500);
+          });
+          const objUrl = URL.createObjectURL(blob);
+          imgUrls.push(objUrl);
+          toRevoke.push(objUrl);
+        } else {
+          imgUrls.push(f.url);
+        }
+      }
+      printImages(imgUrls, j.paper, Math.min(copies, 50));
+      if (toRevoke.length) setTimeout(() => toRevoke.forEach((u) => URL.revokeObjectURL(u)), 180000);
       toast(
         "Print dialog opened for " + imgs.length + " photo" + (imgs.length > 1 ? "s" : "") +
-        " (" + (j.copies || 1) + " copies). Choose: " + hint +
-        (others.length ? " For PDFs/docs, tap Download or Share to print them." : ""),
-        9000
+        " (" + copies + " copies). Choose: " + hint,
+        8500
       );
+      if (pdfs.length || others.length) {
+        showActionBanner(
+          "This job also has " + (pdfs.length + others.length) + " document(s) to print.",
+          [...pdfs, ...others].slice(0, 3).map((doc, idx) => ({
+            label: "Print " + doc.name,
+            variant: idx === 0 ? "primary" : "",
+            onClick: () => printJob({ ...j, files: [doc] }),
+          }))
+        );
+      }
       return;
     }
-    // PDFs / Office documents: trigger share-to-printer if available, otherwise download.
-    toast("Opening " + others[0].name + " for printing. Choose: " + hint, 7000);
-    await downloadFile(others[0]);
-  } catch (_) {
-    toast("Could not open the files. Check your internet connection.");
+
+    if (pdfs.length) {
+      const target = pdfs[0];
+      toast("Preparing " + target.name + " for printing…", 5000);
+      const blob = await fetchJobFileBlob(target, (done, total) => {
+        const pct = Math.round((done / Math.max(1, total)) * 100);
+        toast(`Loading ${target.name} (${pct}%)…`, 5000);
+      });
+      const blobUrl = URL.createObjectURL(blob);
+      const win = window.open(blobUrl, "_blank");
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 300000);
+      if (win) {
+        toast("Opened " + target.name + ". Tap Print in the PDF viewer. Choose: " + hint, 8500);
+      } else {
+        // Popup blocked or mobile browser: show instant one-tap buttons!
+        const fileObj = new File([blob], target.name, { type: "application/pdf" });
+        const buttons = [
+          {
+            label: "Open & Print PDF",
+            variant: "primary",
+            close: false,
+            onClick: () => window.open(blobUrl, "_blank"),
+          },
+          {
+            label: "Download",
+            close: false,
+            onClick: () => saveBlobAsFile(blob, target.name),
+          },
+        ];
+        if (navigator.share && navigator.canShare && navigator.canShare({ files: [fileObj] })) {
+          buttons.splice(1, 0, {
+            label: "Send to Printer App",
+            close: false,
+            onClick: () => navigator.share({ title: target.name, files: [fileObj] }).catch(() => {}),
+          });
+        }
+        showActionBanner(target.name + " is ready to print. Choose: " + hint, buttons);
+      }
+      return;
+    }
+
+    if (others.length) {
+      toast("Downloading " + others[0].name + ". Open it in Word/Docs to print. Choose: " + hint, 7500);
+      await downloadFile(others[0]);
+    }
+  } catch (e) {
+    toast(e && e.message === "expired"
+      ? "These files were automatically deleted after 24 hours."
+      : "Could not open the files for printing. Check your internet connection.", 6500);
   }
 }
 
@@ -979,7 +1307,7 @@ function dashboard(shop, initialStorage) {
     const hasFiles = (j.files || []).length && !j.filesDeleted;
 
     if (j.status === "new") {
-      if (hasFiles) acts.push(h("button", { class: "btn primary small", type: "button", onclick: async () => { if (await setStatus(j, "approved")) printJob(j); } }, "Print"));
+      if (hasFiles) acts.push(h("button", { class: "btn primary small", type: "button", onclick: () => { printJob(j); setStatus(j, "approved"); } }, "Print"));
       acts.push(h("button", { class: "btn small", type: "button", onclick: () => setStatus(j, "approved") }, "Approve"));
       if (hasFiles) acts.push(h("button", { class: "btn small", type: "button", onclick: () => shareJob(j) }, "Share"));
       acts.push(h("button", { class: "btn danger small", type: "button", onclick: () => setStatus(j, "rejected") }, "Reject"));
